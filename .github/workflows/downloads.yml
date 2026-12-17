@@ -16,7 +16,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Verify and publish the seven desktop assets
+      - name: Verify and publish the five desktop assets
         shell: bash
         run: |
           set -euo pipefail
@@ -28,7 +28,7 @@ jobs:
           import hashlib, json, pathlib, subprocess, sys, urllib.parse
           tag = sys.argv[1]
           package = "Glory-" + tag[1:] + "-"
-          platforms = {"latest.yml":"win-x64-Setup.exe", "portable.yml":"win-x64-Portable.exe", "arm64-mac.yml":"mac-arm64.dmg"}
+          platforms = {"latest.yml":"Windows.exe", "arm64-mac.yml":"mac-arm64.dmg"}
           names = {"SHA256SUMS.txt", *platforms, *(package + x for x in platforms.values())}
           plan = json.load(open("delivery.json"))
           assert plan["tag"] == tag and set(plan["files"]) == names
