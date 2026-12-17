@@ -1,0 +1,66 @@
+name: Publish desktop downloads
+on:
+  push:
+    tags: ['ship-v*']
+permissions:
+  contents: write
+concurrency:
+  group: desktop-downloads
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.event.created && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Verify and publish the seven desktop assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^ship-(v[0-9]+\.[0-9]+\.[0-9]+)-[0-9]+-[0-9]+$ ]]
+          tag="${BASH_REMATCH[1]}"
+          object=$(gh api "repos/$GH_REPO/git/ref/tags/$GITHUB_REF_NAME" --jq '.object.sha')
+          gh api "repos/$GH_REPO/git/tags/$object" --jq '.message' > delivery.json
+          python3 - "$tag" <<'PY'
+          import hashlib, json, pathlib, subprocess, sys, urllib.parse
+          tag = sys.argv[1]
+          package = "Glory-" + tag[1:] + "-"
+          platforms = {"latest.yml":"win-x64-Setup.exe", "portable.yml":"win-x64-Portable.exe", "arm64-mac.yml":"mac-arm64.dmg"}
+          names = {"SHA256SUMS.txt", *platforms, *(package + x for x in platforms.values())}
+          plan = json.load(open("delivery.json"))
+          assert plan["tag"] == tag and set(plan["files"]) == names
+          pathlib.Path("notes.md").write_text(plan["notes"])
+          dest = pathlib.Path("files")
+          dest.mkdir()
+          for name, (url, digest) in plan["files"].items():
+              parsed = urllib.parse.urlsplit(url)
+              assert parsed.scheme == "https" and parsed.netloc == "release-assets.githubusercontent.com"
+              path = dest / name
+              subprocess.run(["curl", "--retry", "3", "-fsS", "-o", str(path), url], check=True)
+              assert "sha256:" + hashlib.file_digest(path.open("rb"), "sha256").hexdigest() == digest
+          checks = dict(line.split()[::-1] for line in (dest / "SHA256SUMS.txt").read_text().splitlines())
+          assert checks == {name: data[1][7:] for name, data in plan["files"].items() if name != "SHA256SUMS.txt"}
+          for manifest, suffix in platforms.items():
+              import base64
+              meta = json.loads((dest / manifest).read_text())
+              file, = meta["files"]
+              assert meta["version"] == tag[1:] and file["url"] == meta["path"] == package + suffix
+              target = dest / file["url"]
+              assert target.stat().st_size == file["size"]
+              assert hashlib.file_digest(target.open("rb"), "sha512").digest() == base64.b64decode(file["sha512"])
+          PY
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            # Tag the instructions only. Never target a game commit.
+            gh release create "$tag" --target 947b178867b63edd8270728ab9167c5dcd0e3566 --title "荣耀 $tag" --notes-file notes.md files/*
+          fi
+          jq -r '.files | to_entries[] | .key + " " + .value[1]' delivery.json | sort > expected
+          gh api "repos/$GH_REPO/releases/tags/$tag" --jq '.assets[] | .name + " " + .digest' | sort > uploaded
+          diff -u expected uploaded
+      - name: Remove the temporary delivery tag
+        if: always()
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^ship-v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[0-9]+$ ]]
+          gh api -X DELETE "repos/$GH_REPO/git/refs/tags/$GITHUB_REF_NAME"
